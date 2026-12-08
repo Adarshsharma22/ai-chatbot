@@ -1,18 +1,10 @@
-import { getChatsCollection } from "@/lib/db";
+import { createChat, deleteAllChats, listChats } from "@/lib/chat-store";
 import { getOrCreateUserId } from "@/lib/session";
 
 export async function GET() {
   try {
-    // Get the unique anonymous user ID for this browser/device
     const userId = await getOrCreateUserId();
-
-    const chats = await getChatsCollection();
-
-    // Only return this user's chats
-    const results = await chats
-      .find({ userId })
-      .sort({ updatedAt: -1 })
-      .toArray();
+    const results = await listChats(userId);
 
     return Response.json(results);
   } catch (error) {
@@ -31,29 +23,18 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
-    // Get the unique user ID for this browser/device
     const userId = await getOrCreateUserId();
-
     const body = await request.json();
+    const title =
+      typeof body?.title === "string" && body.title.trim()
+        ? body.title
+        : "New Chat";
 
-    const { title = "New Chat" } = body;
-
-    // Store the userId with the chat
-    const chat = {
-      userId,
-      title,
-      messages: [],
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    };
-
-    const chats = await getChatsCollection();
-
-    const result = await chats.insertOne(chat);
+    const chat = await createChat(userId, title);
 
     return Response.json(
       {
-        id: result.insertedId,
+        id: chat._id,
         ...chat,
       },
       {
@@ -76,13 +57,8 @@ export async function POST(request: Request) {
 
 export async function DELETE() {
   try {
-    // Get the current user's ID
     const userId = await getOrCreateUserId();
-
-    const chats = await getChatsCollection();
-
-    // Delete ONLY this user's chats
-    await chats.deleteMany({ userId });
+    await deleteAllChats(userId);
 
     return Response.json({
       message: "All chats deleted successfully",

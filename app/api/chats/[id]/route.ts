@@ -1,6 +1,12 @@
 import { ObjectId } from "mongodb";
-import { getChatsCollection } from "@/lib/db";
+
+import {
+  deleteChatById,
+  getChatById,
+  updateChatById,
+} from "@/lib/chat-store";
 import { getOrCreateUserId } from "@/lib/session";
+import type { Message } from "@/types/chat";
 
 type Params = {
   params: Promise<{
@@ -8,35 +14,19 @@ type Params = {
   }>;
 };
 
-export async function GET(
-  request: Request,
-  { params }: Params
-) {
+export async function GET(request: Request, { params }: Params) {
   try {
     const { id } = await params;
 
     if (!ObjectId.isValid(id)) {
-      return Response.json(
-        { error: "Invalid chat ID" },
-        { status: 400 }
-      );
+      return Response.json({ error: "Invalid chat ID" }, { status: 400 });
     }
 
     const userId = await getOrCreateUserId();
-    const chats = await getChatsCollection();
-
-    // Matching on userId too means even a guessed/shared chat ID
-    // won't open someone else's conversation
-    const chat = await chats.findOne({
-      _id: new ObjectId(id),
-      userId,
-    });
+    const chat = await getChatById(userId, id);
 
     if (!chat) {
-      return Response.json(
-        { error: "Chat not found" },
-        { status: 404 }
-      );
+      return Response.json({ error: "Chat not found" }, { status: 404 });
     }
 
     return Response.json(chat);
@@ -50,55 +40,29 @@ export async function GET(
   }
 }
 
-export async function PUT(
-  request: Request,
-  { params }: Params
-) {
+export async function PUT(request: Request, { params }: Params) {
   try {
     const { id } = await params;
 
     if (!ObjectId.isValid(id)) {
-      return Response.json(
-        { error: "Invalid chat ID" },
-        { status: 400 }
-      );
+      return Response.json({ error: "Invalid chat ID" }, { status: 400 });
     }
 
     const userId = await getOrCreateUserId();
     const body = await request.json();
 
-    const chats = await getChatsCollection();
-
-    const updateData: Record<string, unknown> = {
-      updatedAt: new Date(),
-    };
-
-    if (typeof body.title === "string") {
-      updateData.title = body.title;
+    const updates: { title?: string; messages?: Message[] } = {};
+    if (typeof body?.title === "string") {
+      updates.title = body.title;
+    }
+    if (Array.isArray(body?.messages)) {
+      updates.messages = body.messages as Message[];
     }
 
-    if (Array.isArray(body.messages)) {
-      updateData.messages = body.messages;
-    }
-
-    const result = await chats.findOneAndUpdate(
-      {
-        _id: new ObjectId(id),
-        userId,
-      },
-      {
-        $set: updateData,
-      },
-      {
-        returnDocument: "after",
-      }
-    );
+    const result = await updateChatById(userId, id, updates);
 
     if (!result) {
-      return Response.json(
-        { error: "Chat not found" },
-        { status: 404 }
-      );
+      return Response.json({ error: "Chat not found" }, { status: 404 });
     }
 
     return Response.json(result);
@@ -112,33 +76,19 @@ export async function PUT(
   }
 }
 
-export async function DELETE(
-  request: Request,
-  { params }: Params
-) {
+export async function DELETE(request: Request, { params }: Params) {
   try {
     const { id } = await params;
 
     if (!ObjectId.isValid(id)) {
-      return Response.json(
-        { error: "Invalid chat ID" },
-        { status: 400 }
-      );
+      return Response.json({ error: "Invalid chat ID" }, { status: 400 });
     }
 
     const userId = await getOrCreateUserId();
-    const chats = await getChatsCollection();
+    const deleted = await deleteChatById(userId, id);
 
-    const result = await chats.deleteOne({
-      _id: new ObjectId(id),
-      userId,
-    });
-
-    if (result.deletedCount === 0) {
-      return Response.json(
-        { error: "Chat not found" },
-        { status: 404 }
-      );
+    if (!deleted) {
+      return Response.json({ error: "Chat not found" }, { status: 404 });
     }
 
     return Response.json({

@@ -1,33 +1,45 @@
 import { MongoClient } from "mongodb";
 
-const uri = process.env.MONGODB_URI;
+const options = {
+  serverSelectionTimeoutMS: 5000,
+  connectTimeoutMS: 5000,
+};
 
-if (!uri) {
-  throw new Error("Missing MONGODB_URI");
-}
-
-const options = {};
-
-let client: MongoClient;
-let clientPromise: Promise<MongoClient>;
+const RETRY_COOLDOWN_MS = 30_000;
 
 declare global {
-  var _mongoClientPromise:
-    | Promise<MongoClient>
-    | undefined;
+  var _mongoClientPromise: Promise<MongoClient> | undefined;
+  var _mongoRetryAfter: number | undefined;
 }
 
-if (process.env.NODE_ENV === "development") {
-  if (!global._mongoClientPromise) {
-    client = new MongoClient(uri, options);
+/**
+ * Returns a connected MongoClient when MONGODB_URI is configured and reachable.
+ * Returns null if MONGODB_URI is missing or connection is currently in cooldown.
+ */
+export async function getMongoClient(): Promise<MongoClient | null> {
+  const uri = process.env.MONGODB_URI?.trim();
 
-    global._mongoClientPromise = client.connect();
+  if (!uri) {
+    return null;
   }
 
-  clientPromise = global._mongoClientPromise;
-} else {
-  client = new MongoClient(uri, options);
-  clientPromise = client.connect();
-}
+  if (global._mongoRetryAfter && Date.now() < global._mongoRetryAfter) {
+    return null;
+  }
 
-export default clientPromise;
+  if (process.env.NODE_ENV === "development") {
+    if (!global._mongoClientPromise) {
+      const client = new MongoClient(uri, options);
+      global._mongoClientPromise = client.connect().catch((error) => {
+        global._mongoClientPromise = undefined;
+        global._mongoRetryAfter = Date.now() + RETRY_COOLDOWN_MS;
+        throw error;
+      });
+    }
+
+    return global._mongoClientPromise;
+  }
+
+  const client = new MongoClient(uri, options);
+  return client.connect();
+}

@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { AlertCircle, Loader2, RotateCcw, X } from "lucide-react";
 import { motion } from "framer-motion";
 
 import Header from "@/components/Header";
@@ -19,36 +19,76 @@ function ChatWindowInner() {
   const [isLoading, setIsLoading] = useState(false);
   const [isChatsLoading, setIsChatsLoading] = useState(true);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const [abortController, setAbortController] =
     useState<AbortController | null>(null);
 
-  // Load chats from MongoDB
-  useEffect(() => {
-    const loadChats = async () => {
-      try {
-        const response = await fetch("/api/chats");
+  const readErrorMessage = async (
+    response: Response,
+    fallback: string
+  ): Promise<string> => {
+    try {
+      const data = await response.json();
+      if (typeof data?.error === "string" && data.error.trim()) {
+        return data.error;
+      }
+    } catch {
+      // Ignore non-JSON error responses.
+    }
+    return fallback;
+  };
 
-        if (!response.ok) {
-          throw new Error("Failed to load chats");
+  const loadChats = useCallback(async (isCancelled?: () => boolean) => {
+    setIsChatsLoading(true);
+    try {
+      const response = await fetch("/api/chats");
+
+      if (!response.ok) {
+        const message = await readErrorMessage(
+          response,
+          "Failed to load chats"
+        );
+        if (!isCancelled?.()) {
+          setErrorBanner(message);
+          setLoadFailed(true);
         }
+        console.warn("Failed to load chats:", message);
+        return;
+      }
 
-        const data = await response.json();
+      const data = await response.json();
+      if (isCancelled?.()) return;
 
-        setChats(data);
+      setChats(data);
+      setErrorBanner(null);
+      setLoadFailed(false);
 
-        if (data.length > 0) {
-          setActiveChatId(data[0]._id);
-        }
-      } catch (error) {
-        console.error("Failed to load chats:", error);
-      } finally {
+      if (data.length > 0) {
+        setActiveChatId(data[0]._id);
+      }
+    } catch (error) {
+      if (!isCancelled?.()) {
+        setErrorBanner("Failed to load chats. Please try again.");
+        setLoadFailed(true);
+      }
+      console.warn("Failed to load chats:", error);
+    } finally {
+      if (!isCancelled?.()) {
         setIsChatsLoading(false);
       }
-    };
-
-    loadChats();
+    }
   }, []);
+
+  // Load chats from backend
+  useEffect(() => {
+    let cancelled = false;
+    loadChats(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [loadChats]);
 
   const activeChat = chats.find((chat) => chat._id === activeChatId);
   const messages = activeChat?.messages ?? [];
@@ -65,7 +105,9 @@ function ChatWindowInner() {
       });
 
       if (!response.ok) {
-        throw new Error("Failed to create chat");
+        throw new Error(
+          await readErrorMessage(response, "Failed to create chat")
+        );
       }
 
       const newChat = await response.json();
@@ -73,8 +115,12 @@ function ChatWindowInner() {
       setChats((currentChats) => [newChat, ...currentChats]);
       setActiveChatId(newChat._id);
       setIsSidebarOpen(false);
+      setErrorBanner(null);
     } catch (error) {
-      console.error("Failed to create chat:", error);
+      const message =
+        error instanceof Error ? error.message : "Failed to create chat";
+      setErrorBanner(message);
+      console.warn("Failed to create chat:", error);
     }
   };
 
@@ -120,7 +166,9 @@ function ChatWindowInner() {
       });
 
       if (!response.ok) {
-        throw new Error("Failed to delete chat");
+        throw new Error(
+          await readErrorMessage(response, "Failed to delete chat")
+        );
       }
 
       setChats((currentChats) =>
@@ -134,8 +182,12 @@ function ChatWindowInner() {
           remainingChats.length > 0 ? remainingChats[0]._id : null
         );
       }
+      setErrorBanner(null);
     } catch (error) {
-      console.error("Failed to delete chat:", error);
+      const message =
+        error instanceof Error ? error.message : "Failed to delete chat";
+      setErrorBanner(message);
+      console.warn("Failed to delete chat:", error);
     }
   };
 
@@ -146,8 +198,12 @@ function ChatWindowInner() {
 
     try {
       await updateChat(chatId, { title: trimmedTitle });
+      setErrorBanner(null);
     } catch (error) {
-      console.error("Failed to rename chat:", error);
+      const message =
+        error instanceof Error ? error.message : "Failed to rename chat";
+      setErrorBanner(message);
+      console.warn("Failed to rename chat:", error);
     }
   };
 
@@ -155,6 +211,7 @@ function ChatWindowInner() {
   const handleSend = async (content: string) => {
     if (isLoading) return;
 
+    setErrorBanner(null);
     let chatId = activeChatId;
 
     try {
@@ -167,7 +224,9 @@ function ChatWindowInner() {
         });
 
         if (!createResponse.ok) {
-          throw new Error("Failed to create chat");
+          throw new Error(
+            await readErrorMessage(createResponse, "Failed to create chat")
+          );
         }
 
         const newChat = await createResponse.json();
@@ -208,7 +267,9 @@ function ChatWindowInner() {
       });
 
       if (!response.ok) {
-        throw new Error("Failed to get AI response");
+        throw new Error(
+          await readErrorMessage(response, "Failed to get AI response")
+        );
       }
 
       const data = await response.json();
@@ -232,7 +293,9 @@ function ChatWindowInner() {
         return;
       }
 
-      console.error("Chat error:", error);
+      const message =
+        error instanceof Error ? error.message : "Failed to send message";
+      console.warn("Chat error:", error);
 
       if (error instanceof Error && error.message === "TOKEN_EXPIRED") {
         if (chatId) {
@@ -251,12 +314,14 @@ function ChatWindowInner() {
               ],
             });
           } catch (saveError) {
-            console.error("Failed to save token expiry message:", saveError);
+            console.warn("Failed to save token expiry message:", saveError);
           }
         }
 
         return;
       }
+
+      setErrorBanner(message);
     } finally {
       setIsLoading(false);
       setAbortController(null);
@@ -281,13 +346,19 @@ function ChatWindowInner() {
           throw new Error("TOKEN_EXPIRED");
         }
 
-        throw new Error("Failed to get AI response");
+        throw new Error(
+          await readErrorMessage(response, "Failed to clear chats")
+        );
       }
 
       setChats([]);
       setActiveChatId(null);
+      setErrorBanner(null);
     } catch (error) {
-      console.error("Failed to clear chats:", error);
+      const message =
+        error instanceof Error ? error.message : "Failed to clear chats";
+      setErrorBanner(message);
+      console.warn("Failed to clear chats:", error);
     }
   };
 
@@ -335,6 +406,39 @@ function ChatWindowInner() {
         }}
       >
         <Header onOpenSidebar={() => setIsSidebarOpen(true)} />
+
+        {errorBanner && (
+          <div
+            role="alert"
+            className="mx-3 mt-2 flex items-center justify-between gap-3 rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-bg)] px-3.5 py-2.5 text-xs text-[var(--danger)] sm:mx-6"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <AlertCircle size={15} className="shrink-0" />
+              <span className="truncate">{errorBanner}</span>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              {loadFailed && (
+                <button
+                  type="button"
+                  onClick={() => loadChats()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--danger)]/30 px-2 py-1 font-medium transition hover:bg-[var(--danger)]/10"
+                >
+                  <RotateCcw size={12} />
+                  Retry
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setErrorBanner(null)}
+                aria-label="Dismiss error"
+                className="rounded-lg p-1 transition hover:bg-[var(--danger)]/10"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+        )}
 
         <MessageList
           messages={messages}
